@@ -298,6 +298,49 @@
     gap: 10px;
   }
 
+  .quick-share-toggle {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+    width: 46px;
+    height: 46px;
+    color: var(--ink-soft);
+    font-size: 11px;
+    line-height: 12px;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+  }
+  .quick-label { order: -1; }
+  .quick-share-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+  .quick-switch {
+    position: relative;
+    width: 34px;
+    height: 18px;
+    border-radius: 999px;
+    background: #d7deeb;
+    transition: background .18s;
+    cursor: pointer;
+  }
+  .quick-switch::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(15,23,42,.25);
+    transition: transform .18s;
+  }
+  .quick-share-toggle input:checked + .quick-switch { background: var(--brand); }
+  .quick-share-toggle input:checked + .quick-switch::after { transform: translateX(16px); }
+  .quick-share-toggle input:focus-visible + .quick-switch { outline: 3px solid rgba(99,102,241,.2); outline-offset: 2px; }
+
   /* ----------------------------- 结果区 ----------------------------- */
 
   .result {
@@ -450,7 +493,7 @@
     .composer { border-radius: 22px; padding: 8px; }
     textarea { min-height: 240px; padding: 14px 14px 6px; }
     .composer-bar { padding: 12px 6px 6px 14px; }
-    .icon-btn { width: 44px; height: 44px; }
+    .icon-btn, .quick-share-toggle { width: 44px; height: 44px; }
     .result { padding: 18px; }
     .link-row { flex-direction: column; }
     .btn-ghost { width: 100%; }
@@ -515,6 +558,11 @@
             </svg>
             <span class="spinner"></span>
           </button>
+          <label class="quick-share-toggle" title="快速分享">
+            <input id="quickShare" type="checkbox" role="switch" aria-label="快速分享">
+            <span class="quick-switch" aria-hidden="true"></span>
+            <span class="quick-label" aria-hidden="true">快速</span>
+          </label>
         </div>
       </div>
     </section>
@@ -548,6 +596,7 @@
   const countEl = document.getElementById('count');
   const clearBtn = document.getElementById('clear');
   const shareBtn = document.getElementById('share');
+  const quickShareEl = document.getElementById('quickShare');
   const result = document.getElementById('result');
   const linkEl = document.getElementById('link');
   const copyBtn = document.getElementById('copy');
@@ -648,11 +697,12 @@
       const res = await fetch('/api/share', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, quickShare: quickShareEl.checked }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '分享失败');
 
+      resetRevokeConfirm();
       shareSecret = data.sec ? { token: data.token, sec: data.sec } : null;
       linkEl.value = data.url;
       openLink.href = data.url;
@@ -675,10 +725,26 @@
     }
   });
 
-  revokeBtn.addEventListener('click', async () => {
-    if (!shareSecret) return;
-    if (!confirm('移除后这条链接立即失效，且无法恢复。确定提前移除？')) return;
+  // 页面内二次确认，不依赖可能被浏览器/嵌入预览拦截的原生 confirm。
+  let revokeConfirmTimer;
+  function resetRevokeConfirm() {
+    clearTimeout(revokeConfirmTimer);
+    revokeConfirmTimer = null;
+    revokeBtn.textContent = '提前移除分享';
+  }
 
+  revokeBtn.addEventListener('click', async () => {
+    if (!shareSecret) {
+      toast('未找到移除凭证，请在创建分享的页面操作');
+      return;
+    }
+    if (!revokeConfirmTimer) {
+      revokeBtn.textContent = '确认移除？';
+      toast('移除后无法恢复，再点一次确认移除');
+      revokeConfirmTimer = setTimeout(resetRevokeConfirm, 5000);
+      return;
+    }
+    resetRevokeConfirm();
     revokeBtn.disabled = true;
     try {
       const res = await fetch('/api/remove', {

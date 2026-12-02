@@ -47,6 +47,25 @@ function newToken() {
   return crypto.randomBytes(12).toString('base64url'); // 16 字符，96 bit 熵
 }
 
+/** 随机选择一个空闲六位数字；扫描一次目录，避免号码接近用满时反复读磁盘。 */
+function newQuickToken() {
+  const occupied = new Set();
+  for (const name of fs.readdirSync(SHARES_DIR)) {
+    const match = /^(\d{6})\.(?:txt|sec)$/.exec(name);
+    if (match) occupied.add(match[1]);
+  }
+  const available = 1000000 - occupied.size;
+  if (available === 0) return null;
+
+  // 在所有空闲号码中等概率选择，包含前导零，始终保留六位。
+  let index = crypto.randomInt(available);
+  for (let number = 0; number < 1000000; number += 1) {
+    const token = String(number).padStart(6, '0');
+    if (!occupied.has(token) && index-- === 0) return token;
+  }
+  return null;
+}
+
 /** token → 磁盘路径，非法 token 一律拒绝（防路径穿越） */
 function sharePath(token) {
   if (typeof token !== 'string' || !TOKEN_RE.test(token)) return null;
@@ -144,6 +163,7 @@ function readShare(token) {
   const expiresAt = stat.mtimeMs + TTL_MS;
   if (Date.now() >= expiresAt) {
     try { fs.unlinkSync(file); } catch { /* 已被清理，忽略 */ }
+    try { fs.unlinkSync(metaPath(token)); } catch { /* 同步清理移除凭证 */ }
     return null;
   }
 
@@ -282,18 +302,44 @@ async function handleShare(req, res) {
     return sendJson(res, 413, { error: MAX_BODY_HINT });
   }
 
-  let token = newToken();
-  let file = sharePath(token);
-  for (let i = 0; i < 5 && fs.existsSync(file); i += 1) {
-    token = newToken();
-    file = sharePath(token);
-  }
-
-  fs.writeFileSync(file, content, 'utf8');
-
-  // 提前移除用的凭证：只返回给创建者，服务器另存一份用于日后核对
+  const quickShare = payload.quickShare === true;
+  // 提前移除仍使用独立的高强度凭证，不使用六位数字作为授权。
   const sec = newSec();
-  fs.writeFileSync(metaPath(token), sec, 'utf8');
+  let token;
+  try {
+    if (quickShare) cleanExpired();
+    for (;;) {
+      token = quickShare ? newQuickToken() : newToken();
+      if (!token) return sendJson(res, 409, { error: '暂无快速分享资源，请等待' });
+      const file = sharePath(token);
+      const meta = metaPath(token);
+      if (fs.existsSync(file) || fs.existsSync(meta)) continue;
+
+      // 独占创建，其他进程抢先占用同一号码时重新选择，绝不覆盖已有分享。
+      let fd;
+      try {
+        fd = fs.openSync(file, 'wx');
+      } catch (err) {
+        if (err.code === 'EEXIST') continue;
+        throw err;
+      }
+      try {
+        fs.writeFileSync(fd, content, 'utf8');
+        fs.writeFileSync(meta, sec, { encoding: 'utf8', flag: 'wx' });
+      } catch (err) {
+        // 只回滚本次独占创建的内容文件，已有凭证不能删除。
+        fs.unlinkSync(file);
+        if (err.code === 'EEXIST') continue;
+        throw err;
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    }
+  } catch (err) {
+    console.error('创建分享失败：', err);
+    return sendJson(res, 500, { error: '分享失败，请重试' });
+  }
 
   // 落盘成功后才计数，失败（抛异常）不会走到这里
   bumpTodayCount();

@@ -135,6 +135,26 @@ test('full number pool returns exact resource message and does not affect ordina
   assert.equal((await app.request('/api/share', { content: 'normal' })).status, 200);
 });
 
+test('resolve API validates existing, missing, expired and removed resources', async () => {
+  const app = setup();
+  for (const quickShare of [true, false]) {
+    const share = (await app.request('/api/share', { content: 'resolve', quickShare })).json();
+    const response = await app.request(`/api/resolve/${share.token}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.json().url, `http://example.test/s/${share.token}`);
+    assert.equal(response.json().content, undefined);
+    await app.request('/api/remove', { token: share.token, sec: share.sec });
+    assert.equal((await app.request(`/api/resolve/${share.token}`)).status, 404);
+  }
+  const missing = await app.request('/api/resolve/999999');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json().error, '没有对应内容存在或者已经过期');
+  assert.equal((await app.request('/api/resolve/%2Fetc')).status, 400);
+  const share = (await app.request('/api/share', { content: 'expire', quickShare: true })).json();
+  app.files.get(`${app.root}/${share.token}.txt`).mtimeMs -= 3600001;
+  assert.equal((await app.request(`/api/resolve/${share.token}`)).status, 404);
+});
+
 test('frontend switch is right of share button, defaults off and sends selected mode', () => {
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   assert.ok(html.indexOf('id="quickShare"') > html.indexOf('id="share"'));
@@ -145,6 +165,51 @@ test('frontend switch is right of share button, defaults off and sends selected 
   new vm.Script(script);
   assert.match(html, /class="quick-label"[^>]*>快速<\/span>/);
   assert.match(html, /\.icon-btn, \.quick-share-toggle \{ width: 44px; height: 44px; \}/);
+});
+
+test('resolve dialog opens, validates, navigates and reports unavailable content', async () => {
+  const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
+  const elements = new Map();
+  const navigations = [];
+  const requests = [];
+  let available = true;
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, {
+      value: '', hidden: true, style: {}, handlers: {}, focus() {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      addEventListener(name, handler) { this.handlers[name] = handler; },
+    });
+    return elements.get(id);
+  };
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    document: { getElementById: element, querySelector: element, addEventListener() {} },
+    window: { addEventListener() {} }, Blob,
+    setTimeout: () => 1, clearTimeout() {},
+    location: { assign: (url) => navigations.push(url) },
+    async fetch(url) {
+      if (url === '/api/stats') return { ok: false };
+      requests.push(url);
+      return { ok: available, json: async () => available
+        ? { url: 'http://example.test/s/001234' }
+        : { error: '没有对应内容存在或者已经过期' } };
+    },
+  });
+  element('resolveOpen').handlers.click();
+  assert.equal(element('resolveDialog').hidden, false);
+  const submit = () => element('resolveForm').handlers.submit({ preventDefault() {} });
+  element('resolveInput').value = '../invalid';
+  await submit();
+  assert.equal(requests.length, 0);
+  element('resolveInput').value = ' 001234 ';
+  await submit();
+  assert.equal(requests[0], '/api/resolve/001234');
+  assert.equal(navigations[0], 'http://example.test/s/001234');
+  available = false;
+  await submit();
+  assert.equal(navigations.length, 1);
+  assert.equal(element('toast').textContent, '没有对应内容存在或者已经过期');
+  element('resolveCancel').handlers.click();
+  assert.equal(element('resolveDialog').hidden, true);
 });
 
 test('frontend removal uses inline confirmation then submits creator credentials', async () => {
@@ -161,7 +226,7 @@ test('frontend removal uses inline confirmation then submits creator credentials
     return elements.get(id);
   }
   vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
-    document: { getElementById: element, querySelector: element },
+    document: { getElementById: element, querySelector: element, addEventListener() {} },
     window: { addEventListener() {}, innerHeight: 900 }, Blob,
     setTimeout: () => 1, clearTimeout() {},
     async fetch(url, options) {

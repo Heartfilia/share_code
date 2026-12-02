@@ -468,6 +468,14 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { date: todayKey(), count: todayCount() });
   }
 
+  // 根据分享口令检查资源是否仍有效，只返回跳转地址，不泄露内容。
+  if (req.method === 'GET' && pathname.startsWith('/api/resolve/')) {
+    const token = pathname.slice('/api/resolve/'.length);
+    if (!sharePath(token)) return sendJson(res, 400, { error: '口令格式不正确' });
+    if (!readShare(token)) return sendJson(res, 404, { error: '没有对应内容存在或者已经过期' });
+    return sendJson(res, 200, { ok: true, url: `${baseUrl(req)}/s/${token}` });
+  }
+
   if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
     return sendHtml(res, 200, readTemplate('index.html', { TTL_MINUTES }));
   }

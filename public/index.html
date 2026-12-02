@@ -138,6 +138,46 @@
     color: var(--muted);
   }
   .lede strong { color: var(--ink-soft); font-weight: 650; }
+  .resolve-entry { margin-top: 8px; text-align: center; }
+  .btn-resolve {
+    padding: 4px 10px;
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--brand);
+    background: transparent;
+    border: 1px solid #dfe3ff;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background .18s, border-color .18s;
+  }
+  .btn-resolve:hover { background: var(--brand-tint); border-color: #c9cffd; }
+
+  .resolve-dialog[hidden] { display: none; }
+  .resolve-dialog {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(15, 23, 42, .32);
+  }
+  .resolve-panel {
+    width: min(100%, 360px);
+    padding: 22px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 24px 60px -24px rgba(15,23,42,.45);
+  }
+  .resolve-panel h2 { margin: 0 0 7px; font-size: 17px; }
+  .resolve-panel p { margin: 0 0 15px; color: var(--muted); font-size: 13px; }
+  .resolve-input { width: 100%; padding: 11px 12px; font: inherit; border: 1px solid var(--line); border-radius: 10px; outline: none; }
+  .resolve-input:focus { border-color: #b9c0fb; box-shadow: 0 0 0 3px rgba(99,102,241,.1); }
+  .resolve-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .resolve-actions button { padding: 8px 14px; border-radius: 9px; font-size: 13px; }
+  .resolve-cancel { color: var(--ink-soft); background: #fff; border: 1px solid var(--line); }
+  .resolve-submit { color: #fff; background: var(--brand); }
 
   /* ----------------------------- 输入区 ----------------------------- */
 
@@ -534,6 +574,7 @@
     </a>
     <h1>粘贴内容，生成一条会消失的链接</h1>
     <p class="lede">丢进下面的框，点一下就完成分享。链接 <strong>{{TTL_MINUTES}} 分钟</strong>后自动失效，内容同时销毁。</p>
+    <div class="resolve-entry"><button class="btn-resolve" id="resolveOpen" type="button" title="输入分享口令并打开对应内容">解析分享</button></div>
   </header>
 
   <main>
@@ -591,6 +632,18 @@
 
 <div class="toast" id="toast"></div>
 
+<div class="resolve-dialog" id="resolveDialog" hidden>
+  <form class="resolve-panel" id="resolveForm" role="dialog" aria-modal="true" aria-labelledby="resolveTitle">
+    <h2 id="resolveTitle">解析分享</h2>
+    <p>输入分享口令，例如 123456</p>
+    <input class="resolve-input" id="resolveInput" aria-label="分享口令" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" placeholder="请输入分享口令">
+    <div class="resolve-actions">
+      <button class="resolve-cancel" id="resolveCancel" type="button">取消</button>
+      <button class="resolve-submit" type="submit">确认</button>
+    </div>
+  </form>
+</div>
+
 <script>
   const ta = document.getElementById('content');
   const countEl = document.getElementById('count');
@@ -618,6 +671,44 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
   }
+
+  const resolveDialog = document.getElementById('resolveDialog');
+  const resolveInput = document.getElementById('resolveInput');
+  const resolveOpen = document.getElementById('resolveOpen');
+  const closeResolve = () => {
+    resolveDialog.hidden = true;
+    resolveOpen.focus();
+  };
+  resolveOpen.addEventListener('click', () => {
+    resolveInput.value = '';
+    resolveDialog.hidden = false;
+    resolveInput.focus();
+  });
+  document.getElementById('resolveCancel').addEventListener('click', closeResolve);
+  resolveDialog.addEventListener('click', (event) => {
+    if (event.target === resolveDialog) closeResolve();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !resolveDialog.hidden) closeResolve();
+  });
+  document.getElementById('resolveForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const token = resolveInput.value.trim();
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) {
+      toast('请输入正确的分享口令');
+      resolveInput.focus();
+      return;
+    }
+    try {
+      const response = await fetch(`/api/resolve/${encodeURIComponent(token)}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '没有对应内容存在或者已经过期');
+      location.assign(data.url);
+    } catch (err) {
+      toast(err.message || '解析失败，请重试');
+      resolveInput.focus();
+    }
+  });
 
   function pad2(n) { return String(n).padStart(2, '0'); }
   function clockTime(ts) {
